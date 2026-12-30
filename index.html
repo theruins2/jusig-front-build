@@ -870,15 +870,79 @@ function renderChartTab(){
   <p class="sub">52주 레인지 ${fmt(a.lo52,c)} ~ ${fmt(a.hi52,c)}</p><div class="rangebar"><i style="left:${pos52}%"></i></div>`;
  root.innerHTML=
   fold('c-price','종목 가격',cur.name+' '+fmt(a.price,c)+' '+pct(ch),priceCard,true)
- +fold('c-detail','상세 정보','주요 통계 · 성과 · 시즌별 · 테크니컬즈 · 프로파일',detailHtml(a,c))
+ +fold('c-detail','상세 정보','주요 통계 · 성과 · 시즌별 · 테크니컬즈 · 기업정보',detailHtml(a,c))
  +fold('c-chart','차트','캔들·RSI · 끌기·핀치·휠 확대/축소',chartHtml(a),true)
  +fold('c-plan','매수 계획·방향·비중','1차 '+fmt(a.plan.entry1,c)+' · 손절 '+fmt(a.plan.stop,c),planHtml(a,c))
  +fold('c-signals','타점 신호·백테스트','최근 신호와 검증 백테스트',signalsHtml(a,c));
  bindChartControls();
  const nb=$('noteBtn');if(nb)nb.onclick=()=>goTab('verdict','v-memo');
- drawMainChart();drawSeason();drawTech();
+ drawMainChart();drawSeason();drawTech();loadProfile();
 }
 function perfOf(closes,days){return closes.length>days?closes[closes.length-1]/closes[closes.length-1-days]-1:null;}
+/* ===== 기업정보 프로파일 ===== */
+const profileCache=new Map();
+function fmtBig(n,c){
+ if(n==null||!isFinite(n))return '데이터 없음';
+ const a=Math.abs(n);
+ if(c==='USD'||c==='USDT'){
+  if(a>=1e12)return '$'+(n/1e12).toFixed(2)+'조';
+  if(a>=1e8)return '$'+(n/1e8).toFixed(1)+'억';
+  return fmt(n,c);
+ }
+ if(a>=1e12)return (n/1e12).toFixed(1)+'조원';
+ if(a>=1e8)return Math.round(n/1e8).toLocaleString('ko-KR')+'억원';
+ return fmt(n,c);
+}
+const kvRow=(k,v)=>`<div class="kv"><span>${k}</span><b>${v==null||v===''?'데이터 없음':v}</b></div>`;
+async function loadProfile(){
+ const body=$('profileBody');if(!body)return;
+ const key=cur.type+':'+cur.code;
+ const render=d=>{
+  const b=$('profileBody');if(!b||key!==cur.type+':'+cur.code)return;
+  const c=d.currency||(cur.type==='us'?'USD':'KRW');
+  const mc=$('statMcap');if(mc)mc.textContent=d.marketCapText||fmtBig(d.marketCap,c);
+  const pe=$('statPer');if(pe)pe.textContent=[d.per!=null?'PER '+d.per.toFixed(2):null,d.pbr!=null?'PBR '+d.pbr.toFixed(2):null,d.eps!=null?'EPS '+fmtNum(Math.round(d.eps)):null].filter(Boolean).join(' · ')||'데이터 없음';
+  const dv=$('statDiv');if(dv)dv.textContent=cur.type==='crypto'?(d.rank?'시가총액 순위 '+d.rank+'위':'데이터 없음'):(d.dividendYield!=null?(d.dividendYield*100).toFixed(2)+'%':'데이터 없음');
+  const summary=d.summary?esc(d.summary.split('. ').slice(0,2).join('. ')+(d.summary.includes('. ')?'.':'')):'데이터 없음';
+  const rows=[
+   kvRow('종목명',esc(d.name||cur.name)),
+   kvRow('코드',esc(cur.code)),
+   kvRow('자산군',TYPE_LABEL[cur.type]),
+   kvRow('업종·섹터',d.sector||d.industry?esc([d.sector,d.industry].filter(Boolean).join(' · ')):null),
+   kvRow('상장 시장',d.exchange?esc(d.exchange):(curData&&curData.exchange?esc(curData.exchange):null)),
+   kvRow('본사',d.country?esc([d.city,d.country].filter(Boolean).join(', ')):null),
+   kvRow('시가총액',d.marketCapText?esc(d.marketCapText):fmtBig(d.marketCap,c)),
+   cur.type==='crypto'
+     ?kvRow('유통량 / 최대 공급',d.circulatingSupply!=null?fmtNum(Math.round(d.circulatingSupply))+(d.maxSupply?' / '+fmtNum(Math.round(d.maxSupply)):''):null)
+     :kvRow('발행주식수',d.sharesOutstanding!=null?fmtNum(Math.round(d.sharesOutstanding))+'주':null),
+   kvRow('PER / 추정 PER',d.per!=null?d.per.toFixed(2)+(d.forwardPer!=null?' / '+d.forwardPer.toFixed(2):''):null),
+   kvRow('PBR',d.pbr!=null?d.pbr.toFixed(2):null),
+   kvRow('EPS',d.eps!=null?fmt(d.eps,c):null),
+   kvRow('배당수익률',d.dividendYield!=null?(d.dividendYield*100).toFixed(2)+'%':null),
+   kvRow('베타',d.beta!=null?d.beta.toFixed(2):null),
+   kvRow('52주 최고 / 최저',d.fiftyTwoWeekHigh!=null?fmt(d.fiftyTwoWeekHigh,c)+' / '+fmt(d.fiftyTwoWeekLow,c):null),
+   kvRow('매출(최근 연간)',d.revenue!=null?fmtBig(d.revenue,c):null),
+   kvRow('영업이익(최근 연간)',d.operatingIncome!=null?fmtBig(d.operatingIncome,c):null),
+   kvRow('순이익(최근 연간)',d.netIncome!=null?fmtBig(d.netIncome,c):null),
+   kvRow('직원 수',d.employees!=null?fmtNum(d.employees)+'명':null),
+   kvRow('공식 홈페이지',d.website&&/^https?:\/\//.test(d.website)?`<a href="${esc(d.website)}" target="_blank" rel="noopener">${esc(d.website.replace(/^https?:\/\//,''))}</a>`:null)
+  ].join('');
+  b.innerHTML=`<p class="sub" style="line-height:1.6">${summary}</p>${rows}
+   <p class="dim">출처 ${esc(d.source||'공개 데이터')} · 기준 ${dt(d.fetchedAt||Date.now())} KST · 지연될 수 있음. 확인되지 않는 값은 데이터 없음으로 표시합니다.</p>`;
+ };
+ const hit=profileCache.get(key);
+ if(hit&&Date.now()-hit.at<3600000){render(hit.data);return;}
+ try{
+  const r=await fetch(API_BASE+'/api/profile?symbol='+encodeURIComponent(cur.code)+'&type='+cur.type);
+  if(!r.ok)throw new Error('profile '+r.status);
+  const d=await r.json();
+  profileCache.set(key,{at:Date.now(),data:d});
+  render(d);
+ }catch(e){
+  const b=$('profileBody');
+  if(b&&key===cur.type+':'+cur.code)b.innerHTML='<p class="sub">기업정보 조회 실패 · 잠시 뒤 다시 열어보세요. 확인되지 않는 값은 지어내지 않습니다.</p>';
+ }
+}
 function detailHtml(a,c){
  const closes=a.closes,last=a.candles[a.candles.length-1];
  const perfs=[['1주',5],['1개월',21],['3개월',63],['6개월',126],['1년',252]].map(([n,d])=>[n,perfOf(closes,d)]);
@@ -892,23 +956,17 @@ function detailHtml(a,c){
     <div class="tile">52주 최고<b>${fmt(a.hi52,c)}</b></div>
     <div class="tile">52주 최저<b>${fmt(a.lo52,c)}</b></div>
     <div class="tile">ATR14<b>${fmt(a.plan.atr14,c)}</b></div>
-    <div class="tile">시가총액<b>데이터 없음</b></div>
-    <div class="tile">PER·PBR·EPS<b>데이터 없음</b></div>
-    <div class="tile">${cur.type==='crypto'?'펀딩 레이트':'배당수익률'}<b>데이터 없음</b></div>
+    <div class="tile">시가총액<b id="statMcap">불러오는 중…</b></div>
+    <div class="tile">PER·PBR·EPS<b id="statPer">불러오는 중…</b></div>
+    <div class="tile">${cur.type==='crypto'?'시가총액 순위':'배당수익률'}<b id="statDiv">불러오는 중…</b></div>
    </div><p class="dim">확인되지 않는 값은 지어내지 않고 데이터 없음으로 표시합니다. 출처 ${esc(curData.source)}</p>`)
  +fold('c-perf','성과','기간별 수익률',
    `<div class="grid3">${perfs.map(([n,v])=>`<div class="tile">${n}<b class="${v==null?'':v>=0?'up':'down'}">${v==null?'데이터 없음':pct(v)}</b></div>`).join('')}
    <div class="tile">올해(YTD)<b class="${ytd==null?'':ytd>=0?'up':'down'}">${ytd==null?'데이터 없음':pct(ytd)}</b></div></div>`)
  +fold('c-season','시즌별','연초 대비 누적 수익률','<canvas class="small" id="seasonChart" width="700" height="130"></canvas><p class="dim">올해와 지난 2년, 연초 첫 종가 대비 누적 수익률입니다.</p>')
  +fold('c-tech','테크니컬즈','이동평균·오실레이터 투표','<div id="techBody"><p class="sub">계산 중…</p></div>')
- +fold('c-profile','프로파일',TYPE_LABEL[cur.type],
-   `<div class="kv"><span>종목명</span><b>${esc(cur.name)}</b></div>
-    <div class="kv"><span>코드</span><b>${esc(cur.code)}</b></div>
-    <div class="kv"><span>자산군</span><b>${TYPE_LABEL[cur.type]}</b></div>
-    <div class="kv"><span>거래소·시장</span><b>${esc(curData.exchange||'데이터 없음')}</b></div>
-    <div class="kv"><span>통화</span><b>${esc(c)}</b></div>
-    <div class="kv"><span>업종·분류</span><b>데이터 없음</b></div>
-    <p class="dim">추측 링크는 넣지 않습니다.</p>`);
+ +fold('c-profile','기업정보',TYPE_LABEL[cur.type]+' · 사업 내용 · 시가총액 · PER',
+   '<div id="profileBody"><p class="sub">기업정보 불러오는 중…</p></div>');
 }
 function drawSeason(){
  const cv=$('seasonChart');if(!cv||!curData)return;
