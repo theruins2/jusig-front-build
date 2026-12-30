@@ -443,8 +443,8 @@ function renderVerdict(){
   <div class="verdict sell">조회 실패 · 판정 불가</div>
   <p class="sub">${esc(friendlyErr(curErr))}. 이전 판정·비중·무효화 가격은 표시하지 않습니다. 잠시 뒤 새로고침해 주세요.</p>
   <button class="primary" onclick="selectSymbol(cur,{force:true,preview})">다시 조회</button></div>
-  ${candidatesCardHtml()}${fold('v-history','판정 기록·적중률',historySummary(),historyHtml())}`;
-  bindCandidates();return;
+  ${candidatesCardHtml()}${trendCardHtml()}${fold('v-history','판정 기록·적중률',historySummary(),historyHtml())}`;
+  bindCandidates();bindTrend();return;
  }
  const a=curData.a,c=curData.currency;
  saveVerdictRecord(a);
@@ -496,6 +496,7 @@ function renderVerdict(){
  root.innerHTML=summaryCard
   +fold('v-detail','종합 판정 상세',a.label+' · '+a.score+'점 · 보유 비율 '+Math.round(a.holdRatio*100)+'%',detail)
   +candidatesCardHtml()
+  +trendCardHtml()
   +fold('v-history','판정 기록·적중률',historySummary(),historyHtml())
   +fold('v-3sec','3초 판단',a.label+' · 1차 진입가 '+fmt(a.plan.entry1,c),threeSecHtml(a,c))
   +fold('v-basis','분석 근거·방법','추세선·이평·고점 대비·거래량·오실레이터',basisHtml(a,c))
@@ -504,7 +505,7 @@ function renderVerdict(){
     `<label>${esc(cur.name)} 판단 메모 (이 브라우저에만 저장)</label>
      <textarea id="memoText" placeholder="진입 이유, 무효화 조건, 다음 점검 시점을 적어두세요.">${esc(memos[cur.code]||'')}</textarea>
      <p><button class="primary" id="memoSave">메모 저장</button></p>`);
- bindCandidates();
+ bindCandidates();bindTrend();
  const ms=$('memoSave');if(ms)ms.onclick=()=>{memos[cur.code]=$('memoText').value;LS.set('memos',memos);alert('메모를 저장했습니다.');};
  renderFearGreed();
 }
@@ -684,10 +685,147 @@ async function scanCandidates(force=false){
   out.sort((x,y)=>y.score-x.score);
   scanState={running:false,items:out.slice(0,10),at:Date.now(),failed,scope:scanState.scope,stale:false};
   lastCandidates={items:scanState.items,at:scanState.at,scope:scanState.scope};
-  LS.set('lastCandidates',lastCandidates);
+  LS.set('lastCandidates',lastCandidates);saveCandidateSnapshot(scanState.items);
  }catch(e){
   scanState.running=false;scanState.failed=failed;
   if(lastCandidates){scanState.items=lastCandidates.items;scanState.at=lastCandidates.at;scanState.stale=true;}
+ }
+ renderVerdict();
+}
+
+/* ===== 추천 종목 한 달 추세 ===== */
+let candidateSnapshots=LS.get('candidateSnapshots',{});
+function saveCandidateSnapshot(items){
+ const date=todayKey();
+ candidateSnapshots[date]={date,at:Date.now(),items:items.map(o=>({name:o.name,code:o.code,type:o.type,currency:o.currency,price:o.price,score:o.score,label:o.label}))};
+ const keys=Object.keys(candidateSnapshots).sort();
+ while(keys.length>62){delete candidateSnapshots[keys.shift()];}
+ LS.set('candidateSnapshots',candidateSnapshots);
+ try{fetch(API_BASE+'/api/record',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({kind:'candidates',date,items:candidateSnapshots[date].items})}).catch(()=>{});}catch(e){}
+}
+function kstDateMinus(days){
+ const base=new Date(todayKey()+'T12:00:00+09:00');
+ return new Date(base.getTime()-days*86400000).toLocaleDateString('sv-SE',{timeZone:'Asia/Seoul'});
+}
+let trendState={date:todayKey(),items:null,at:0,running:false,failed:0,scope:'',mode:'',err:''};
+function sparkSvg(series){
+ if(!series||series.length<2)return '<span class="dim">추세 데이터 부족</span>';
+ const w=120,h=36,min=Math.min(...series),max=Math.max(...series),rg=(max-min)||1;
+ const pts=series.map((v,i)=>(2+i*(w-4)/(series.length-1)).toFixed(1)+','+(h-3-(v-min)/rg*(h-6)).toFixed(1)).join(' ');
+ const up=series[series.length-1]>=series[0];
+ return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-label="가격 추세"><polyline points="${pts}" fill="none" stroke="${up?'#f87171':'#60a5fa'}" stroke-width="2"/></svg>`;
+}
+function trendCardHtml(){
+ const items=trendState.items;
+ const avg=items&&items.length?items.reduce((s,o)=>s+o.change,0)/items.length:null;
+ const summary=trendState.running?'계산 중…'
+  :items?trendState.date+' 후보 '+items.length+'개 · 평균 변동 '+(avg==null?'데이터 없음':pct(avg))+' · '+trendState.mode
+  :'날짜를 고르면 그날 후보와 현재가를 보여줍니다.';
+ const quick=[[0,'오늘'],[7,'1주 전'],[14,'2주 전'],[30,'한 달 전']]
+  .map(([d,n])=>`<button data-trend-quick="${d}" class="${trendState.date===kstDateMinus(d)?'on':''}">${n}</button>`).join('');
+ let body='';
+ if(trendState.running)body='<p class="sub">그날까지의 일봉으로 후보를 계산 중입니다…</p>';
+ else if(trendState.err)body='<p class="bad">조회 실패 · 판정 불가</p><p class="sub">'+esc(trendState.err)+' 잠시 뒤 다시 시도해 주세요.</p>';
+ else if(!items)body='<p class="sub">날짜를 고르고 조회를 누르면 그날의 추천(조건 충족 후보) 종목, 그날 종가, 현재가와 변동률을 보여줍니다.</p>';
+ else{
+  const upN=items.filter(o=>o.change>0).length,dnN=items.filter(o=>o.change<0).length;
+  const met=items.filter(o=>o.score>=18).length;
+  body=`<p class="sub">${esc(trendState.mode)} · 검사 범위: ${esc(trendState.scope)} · 조건 충족(+18 이상) ${met}개${met?'':' (없어 상위 후보를 대기 후보로 표시)'} · 상승 ${upN}개 · 하락 ${dnN}개 · 평균 변동률 <b class="${avg>=0?'up':'down'}">${pct(avg)}</b> · 현재가 기준 ${dt(trendState.at)} KST</p>
+  ${trendState.failed?'<p class="warn sub">일부 종목 조회 실패 '+trendState.failed+'개는 제외했습니다.</p>':''}
+  ${items.map((o,i)=>`<div class="cand" data-trend="${i}" style="padding:10px 6px;border-bottom:1px solid var(--line);cursor:pointer">
+    <div class="row" style="border:none;padding:0"><span><b>${i+1}. ${esc(o.name)}</b> <span class="sub">${esc(o.code)} · ${TYPE_LABEL[o.type]}</span>
+    <span class="pill ${o.score>=18?'good':'warn'}">${o.score>=18?'조건 충족':'대기 후보'}</span> <span class="pill">${o.score>0?'+':''}${o.score}점</span></span>
+    <span class="num"><b class="${o.change>=0?'up':'down'}">${pct(o.change)}</b></span></div>
+    <div class="row" style="border:none;padding:0"><span class="sub num">${esc(o.thenDate)} 종가 ${fmt(o.thenPrice,o.currency)} → 현재 ${fmt(o.nowPrice,o.currency)}</span>${sparkSvg(o.series)}</div>
+   </div>`).join('')}
+  <p class="dim">종목을 누르면 미리보기로 차트·지표를 봅니다. 과거 날짜 후보는 그날 이후 정보를 쓰지 않고 그날까지의 일봉만으로 계산합니다(시장 환경 점수는 과거 값 재현이 어려워 제외). 과거 성과는 미래를 보장하지 않습니다.</p>`;
+ }
+ return `<div class="fold ${settings.fold['v-trend']?'open':''}" data-fold="v-trend">
+ <button class="head" data-foldbtn="v-trend"><span><b>추천 종목 한 달 추세</b><span class="sum">${esc(summary)}</span></span><span class="chev">${settings.fold['v-trend']?'▴ 접기':'▾ 자세히 보기'}</span></button>
+ <div class="body">
+  <div class="chips">${quick}</div>
+  <div class="row" style="border:none"><input type="date" id="trendDate" value="${trendState.date}" min="${kstDateMinus(30)}" max="${todayKey()}" style="flex:1">
+  <button class="primary" id="trendGo" ${trendState.running?'disabled':''}>조회</button></div>
+  ${body}
+ </div></div>`;
+}
+function bindTrend(){
+ document.querySelectorAll('[data-trend-quick]').forEach(b=>b.onclick=()=>{
+  trendState.date=kstDateMinus(+b.dataset.trendQuick);loadTrend();});
+ const go=$('trendGo'),inp=$('trendDate');
+ if(go)go.onclick=()=>{if(inp&&inp.value)trendState.date=inp.value;loadTrend();};
+ if(inp)inp.onchange=()=>{if(inp.value){trendState.date=inp.value;loadTrend();}};
+ const head=document.querySelector('[data-foldbtn="v-trend"]');
+ if(head)head.addEventListener('click',()=>{
+  setTimeout(()=>{const el=document.querySelector('[data-fold="v-trend"]');
+   if(el&&el.classList.contains('open')&&!trendState.items&&!trendState.running)loadTrend();},0);});
+ const items=trendState.items;if(!items)return;
+ document.querySelectorAll('[data-trend]').forEach(el=>{el.onclick=()=>{
+  const o=items[+el.dataset.trend];
+  selectSymbol({name:o.name,code:o.code,type:o.type},{preview:true}).then(()=>{
+   goTab('chart');settings.fold['c-chart']=true;settings.fold['c-detail']=true;saveSettings();renderChartTab();});};});
+ if(settings.fold['v-trend']&&!trendState.items&&!trendState.running&&!trendState.err)loadTrend();
+}
+async function loadTrend(){
+ if(trendState.running)return;
+ const date=trendState.date;
+ trendState={...trendState,running:true,items:null,err:'',failed:0};
+ renderVerdict();
+ const endMs=Date.parse(date+'T23:59:59+09:00');
+ try{
+  // 1) 실제 기록(스냅샷)이 있으면 그걸 쓴다: 이 브라우저 기록 → 서버(Blobs) 기록
+  let snap=candidateSnapshots[date]||null;
+  if(!snap&&API_BASE){
+   try{const r=await fetch(API_BASE+'/api/record?kind=candidates&date='+date);
+    if(r.ok){const d=await r.json();if(d&&d.snapshot&&d.snapshot.items&&d.snapshot.items.length)snap=d.snapshot;}}catch(e){}
+  }
+  if(snap){
+   const out=[];let failed=0;
+   for(const o of snap.items){
+    try{const d=await fetchQuote(o,{range:'2y',maxAge:300000});
+     const a=analyze(o,d);
+     const series=d.candles.filter(c=>c.t>=endMs-86400000).map(c=>c.c);
+     out.push({...o,thenPrice:o.price,thenDate:date,nowPrice:a.price,change:a.price/o.price-1,
+      series:series.length>=2?series:d.candles.slice(-30).map(c=>c.c),currency:d.currency});
+    }catch(e){failed++;}
+   }
+   if(!out.length)throw new Error('empty');
+   trendState={date,items:out,at:Date.now(),running:false,failed,mode:'실제 기록된 후보 스냅샷',scope:'기록된 후보 '+snap.items.length+'개',err:''};
+   renderVerdict();return;
+  }
+  // 2) 기록이 없으면 그날까지의 일봉만으로 재계산
+  const pool=[...POOL];
+  const byType=t=>pool.filter(p=>p.type===t).length;
+  const scope='한국주식 대표 '+byType('kr')+'개 · 해외주식 대표 '+byType('us')+'개 · 업비트 원화 대표 '+byType('crypto')+'개, 총 '+pool.length+'개 (전체 종목 스크리닝은 아닙니다)';
+  const out=[];let failed=0,idx=0;
+  const savedMacro=macroData;macroData=null; // 과거 시장 환경 점수는 재현 불가라 제외
+  async function worker(){
+   while(idx<pool.length){const p=pool[idx++];
+    try{const d=await fetchQuote(p,{range:'2y',maxAge:300000});
+     const sliced=d.candles.filter(c=>c.t<=endMs);
+     if(sliced.length<130)continue;
+     const thenData={...d,candles:sliced,price:sliced[sliced.length-1].c,
+      prevClose:sliced[sliced.length-2].c,marketTime:sliced[sliced.length-1].t};
+     const a=analyze(p,thenData);
+     const nowA=analyze(p,d);
+     const series=d.candles.filter(c=>c.t>=sliced[sliced.length-1].t).map(c=>c.c);
+     out.push({name:p.name,code:p.code,type:p.type,currency:d.currency,score:a.score,label:a.label,
+      thenPrice:sliced[sliced.length-1].c,
+      thenDate:new Date(sliced[sliced.length-1].t).toLocaleDateString('sv-SE',{timeZone:'Asia/Seoul'}),
+      nowPrice:nowA.price,change:nowA.price/sliced[sliced.length-1].c-1,
+      series:series.length>=2?series:d.candles.slice(-30).map(c=>c.c)});
+    }catch(e){failed++;}
+   }
+  }
+  try{await Promise.all([worker(),worker(),worker(),worker(),worker(),worker()]);}
+  finally{macroData=savedMacro;}
+  if(!out.length)throw new Error('empty');
+  out.sort((x,y)=>y.score-x.score);
+  trendState={date,items:out.slice(0,10),at:Date.now(),running:false,failed,
+   mode:'과거 데이터로 재계산한 후보 (실제 기록 아님)',scope,err:''};
+ }catch(e){
+  trendState={...trendState,running:false,items:null,err:friendlyErr(e)};
  }
  renderVerdict();
 }
@@ -1745,7 +1883,7 @@ function bindSizing(){
 }
 /* ===== 더보기 탭 ===== */
 const FEATURES=[
-['판정 요약','verdict','v-summary-detail'],['조건 충족 후보','verdict','v-candidates'],['판정 기록·적중률','verdict','v-history'],
+['판정 요약','verdict','v-summary-detail'],['조건 충족 후보','verdict','v-candidates'],['추천 종목 한 달 추세','verdict','v-trend'],['판정 기록·적중률','verdict','v-history'],
 ['3초 판단','verdict','v-3sec'],['분석 근거·방법','verdict','v-basis'],['스코어카드·공포탐욕','verdict','v-score'],
 ['판단 메모','verdict','v-memo'],['종목 가격','chart','c-price'],['상세 정보·주요 통계','chart','c-detail'],
 ['차트','chart','c-chart'],['매수 계획','chart','c-plan'],['타점 신호·백테스트','chart','c-signals'],
@@ -1767,13 +1905,14 @@ function manualHtml(){
  ['5. 알람 설정 방법','더보기 가격 변동 알람에서 지정 가격 도달 또는 지정 % 변동을 추가하세요. 하루 한 번 요약은 모의투자 탭 기법 모의투자·변동 알림에서 시각을 정합니다. 앱을 열어둔 동안과 다시 열 때 확인하며 폰 푸시는 아닙니다.'],
  ['6. 모의투자 방법','모의투자 탭 현재 포트폴리오에 캡처나 수동 입력으로 종목을 넣고 확정 저장하세요. 슬롯별로 나눠 저장할 수 있고 전체 합산도 볼 수 있습니다. 모의매매는 가상 자금으로 연습합니다.'],
  ['7. 종목 검색·추가·삭제 방법','더보기 관심종목에서 이름·초성·코드로 검색해 추가하세요. 삭제는 종목 변경 시트의 편집이나 관심종목 편집에서만 합니다.'],
- ['8. 주의','공개 시세는 지연될 수 있습니다. 과거 성과는 미래를 보장하지 않습니다. 실제 주문·잔고 조회·API 키 입력은 없습니다. 포트폴리오는 이 브라우저에만 저장됩니다.']];
+ ['8. 추천 종목 한 달 추세','판정 탭에서 날짜(최근 1개월)를 고르면 그날의 조건 충족 후보와 그날 종가, 현재가, 변동률을 볼 수 있습니다. 과거 날짜는 저장된 기록이 없으면 그날까지의 일봉으로 재계산한 후보라고 표시하고, 오늘부터는 매일 후보 스냅샷을 기록해 실제 기록이 쌓입니다.'],
+ ['9. 주의','공개 시세는 지연될 수 있습니다. 과거 성과는 미래를 보장하지 않습니다. 실제 주문·잔고 조회·API 키 입력은 없습니다. 포트폴리오는 이 브라우저에만 저장됩니다.']];
  return items.map(([t,b],i)=>`<details ${i===0?'open':''}><summary>${t}</summary><p class="sub">${b}</p></details>`).join('');
 }
 function renderMore(){
  const root=$('moreRoot');
  root.innerHTML=
- fold('more-manual','📖 사용설명서','1분 안내부터 주의사항까지 8항목',manualHtml(),true)
+ fold('more-manual','📖 사용설명서','1분 안내부터 주의사항까지 9항목',manualHtml(),true)
  +`<div class="card"><h2>기능 찾기</h2>
    <input id="featureSearch" placeholder="예: 알람, 포트폴리오, 차트">
    <div id="featureResults" class="searchres"></div></div>`
