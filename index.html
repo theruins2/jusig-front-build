@@ -1649,7 +1649,7 @@ function renderPaper(){
  +fold('p-paper','모의매매','가상 자금 · 실제 주문 아님',paperHtml())
  +fold('p-method','기법 모의투자·변동 알림','기법별 운용과 알람 기록',methodPaperHtml())
  +fold('p-manual','수동 포트폴리오','관심종목별 수량·평단 입력','<div id="manualBody"><p class="sub">불러오는 중…</p></div>')
- +fold('p-sizing','포지션 사이징 계산기','리스크 기준 수량 계산',sizingHtml());
+ +fold('p-sizing','포지션 사이징 계산기','리스크·현금 한도 기준 수량 계산',sizingHtml());
  bindPortfolio();renderPf();bindPaper();renderManual();bindSizing();
 }
 function bindPortfolio(){
@@ -1999,13 +1999,23 @@ async function renderManual(){
   LS.set('manualPf',manualPf);renderManual();alert('저장했습니다.');
  };
 }
+function sizingCurrency(){return (curData&&curData.currency)||(cur.type==='us'?'USD':'KRW');}
+function sizingCalc(cap,risk,entry,stop,rate){
+ const entryKrw=entry*rate,stopKrw=stop*rate,perRisk=entryKrw-stopKrw,allowance=cap*risk;
+ const riskQty=Math.floor(allowance/perRisk);
+ const cashQty=Math.floor(cap/entryKrw);
+ const qty=Math.max(0,Math.min(riskQty,cashQty));
+ return{entryKrw,stopKrw,perRisk,allowance,riskQty,cashQty,qty,amount:qty*entryKrw,loss:qty*perRisk};
+}
 function sizingHtml(){
  const a=curData?curData.a:null;
- return `<div class="grid">
+ const ccy=sizingCurrency(),ccyLabel=ccy==='KRW'?'원':'달러';
+ return `<p class="sub">선택 종목 ${esc(cur.name)} · 가격 통화 ${ccyLabel}(${esc(ccy)}) · 총자금은 원화로 입력합니다.${ccy!=='KRW'?' 달러 가격은 USD/KRW 환율로 환산해 계산합니다.':''}</p>
+ <div class="grid">
   <div><label>총자금(원)</label><input id="sizeCapital" type="number" value="10000000"></div>
   <div><label>1회 리스크(%)</label><input id="sizeRisk" type="number" step="0.1" value="1"></div>
-  <div><label>진입가</label><input id="sizeEntry" type="number" step="any" value="${a?a.plan.entry1:''}"></div>
-  <div><label>손절가</label><input id="sizeStop" type="number" step="any" value="${a?a.plan.stop:''}"></div>
+  <div><label>진입가(${ccyLabel})</label><input id="sizeEntry" type="number" step="any" value="${a?a.plan.entry1:''}"></div>
+  <div><label>손절가(${ccyLabel})</label><input id="sizeStop" type="number" step="any" value="${a?a.plan.stop:''}"></div>
  </div>
  <div class="chips"><button id="sizeFill">판정 1차 진입가·손절가로 채우기</button><button class="primary" id="sizeCalc">계산</button></div>
  <div id="sizeOut"></div>`;
@@ -2013,17 +2023,38 @@ function sizingHtml(){
 function bindSizing(){
  const fill=$('sizeFill'),calc=$('sizeCalc');if(!calc)return;
  if(fill)fill.onclick=()=>{if(!curData)return;$('sizeEntry').value=curData.a.plan.entry1;$('sizeStop').value=curData.a.plan.stop;};
- calc.onclick=()=>{
+ calc.onclick=async()=>{
   const cap=parseFloat($('sizeCapital').value),risk=parseFloat($('sizeRisk').value)/100;
   const entry=parseFloat($('sizeEntry').value),stop=parseFloat($('sizeStop').value);
-  if(!(cap>0&&risk>0&&entry>stop))return alert('총자금·리스크·진입가·손절가를 확인해 주세요. 진입가가 손절가보다 커야 합니다.');
-  const qty=Math.floor(cap*risk/(entry-stop));
-  const amount=qty*entry,loss=qty*(entry-stop);
-  $('sizeOut').innerHTML=`<div class="grid3">
-   <div class="tile">계산 수량<b>${qty.toLocaleString()}주</b></div>
-   <div class="tile">투입 금액<b>${fmt(amount,'KRW')}</b></div>
-   <div class="tile">손절 시 손실<b>${fmt(loss,'KRW')}</b></div>
-   <div class="tile">총자금 비중<b>${(amount/cap*100).toFixed(1)}%</b></div></div>`;
+  const out=$('sizeOut');
+  if(!(cap>0&&risk>0&&entry>stop&&stop>=0))return alert('총자금·리스크·진입가·손절가를 확인해 주세요. 진입가가 손절가보다 커야 합니다.');
+  const ccy=sizingCurrency(),unit=cur.type==='crypto'?'개':'주';
+  let rate=1,fxNote='원화 종목이라 환산 없이 계산했습니다.';
+  if(ccy!=='KRW'){
+   out.innerHTML='<p class="sub">USD/KRW 환율을 불러오는 중…</p>';
+   const macro=await fetchMacro();
+   const fx=macro&&macro.items?macro.items.find(i=>i.key==='usdkrw'):null;
+   if(!fx||fx.error||!(fx.price>0)){
+    out.innerHTML='<div class="banner warn">환율 조회 실패 · 판정 불가 — 달러 가격을 원화로 환산할 정보가 없어 수량을 계산하지 않습니다. 잠시 뒤 다시 계산해 주세요.</div>';
+    return;
+   }
+   rate=fx.price;
+   fxNote='환율 $1 = '+fmt(rate,'KRW')+' · 기준 '+dt(fx.marketTime)+' KST · '+esc(macro.source||'공개 시세')+' (지연될 수 있음)';
+  }
+  const r=sizingCalc(cap,risk,entry,stop,rate);
+  let reason;
+  if(r.qty===0&&r.cashQty===0)reason='현금 한도: 1'+unit+' 투입 금액 '+fmt(r.entryKrw,'KRW')+'이(가) 총자금 '+fmt(cap,'KRW')+'을(를) 넘어 한도 내에서 살 수 없습니다.';
+  else if(r.qty===0)reason='리스크 한도: 1'+unit+' 손절 시 손실 '+fmt(r.perRisk,'KRW')+'이(가) 허용 리스크 '+fmt(r.allowance,'KRW')+' (총자금의 '+(risk*100).toFixed(1)+'%)을(를) 넘어 한도 내에서 살 수 없습니다.';
+  else if(r.cashQty<r.riskQty)reason='현금 한도에 걸려 리스크 기준 '+r.riskQty.toLocaleString()+unit+'에서 현금으로 살 수 있는 '+r.cashQty.toLocaleString()+unit+'로 제한했습니다.';
+  else reason='리스크 기준 수량이 현금 한도 안에 있어 그대로 적용했습니다.';
+  out.innerHTML=`<div class="grid3">
+   <div class="tile">계산 수량<b>${r.qty.toLocaleString()}${unit}</b></div>
+   <div class="tile">투입 금액<b>${fmt(r.amount,'KRW')}</b>${ccy!=='KRW'?'<span class="sub num">'+fmt(r.qty*entry,ccy)+'</span>':''}</div>
+   <div class="tile">손절 시 손실<b>${fmt(r.loss,'KRW')}</b></div>
+   <div class="tile">총자금 비중<b>${(r.amount/cap*100).toFixed(1)}%</b></div></div>
+   <p class="sub num">${reason}<br>
+   리스크 기준 최대 ${r.riskQty.toLocaleString()}${unit} · 현금 기준 최대 ${r.cashQty.toLocaleString()}${unit} · 허용 리스크 ${fmt(r.allowance,'KRW')}<br>
+   진입가 ${fmt(entry,ccy)}${ccy!=='KRW'?' = '+fmt(r.entryKrw,'KRW'):''} · 손절가 ${fmt(stop,ccy)}${ccy!=='KRW'?' = '+fmt(r.stopKrw,'KRW'):''}<br>${fxNote}</p>`;
  };
 }
 /* ===== 더보기 탭 ===== */
